@@ -15,9 +15,17 @@ def print_menu():
     print("7. Exit")
     print("="*50)
 
+def get_env_python(env_dir):
+    """Return the Python executable path for a virtual environment."""
+    if os.name == 'nt':
+        return os.path.join(env_dir, "Scripts", "python.exe")
+    return os.path.join(env_dir, "bin", "python")
+
+
 def run_with_env(env_name, script_path, *args):
     """Run script with specific virtual environment"""
-    env_python = os.path.join(os.getcwd(), "envs", env_name, "Scripts", "python.exe")
+    env_dir = os.path.join(os.getcwd(), "envs", env_name)
+    env_python = get_env_python(env_dir)
     if not os.path.exists(env_python):
         print(f"❌ Environment '{env_name}' not found. Run option 6 first.")
         return
@@ -50,7 +58,7 @@ def setup_environments():
         subprocess.run([sys.executable, "-m", "venv", env_path], check=True)
 
         # Install requirements
-        python_exe = os.path.join(env_path, "Scripts", "python.exe")
+        python_exe = get_env_python(env_path)
         subprocess.run([python_exe, "-m", "pip", "install", "-r", req_path], check=True)
 
     print("✅ All environments setup complete!")
