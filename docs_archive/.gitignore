@@ -1,0 +1,152 @@
+# ============================================
+# GIT IGNORE - Face Recognition Project
+# ============================================
+# Exclude sensitive files, cache, and dependencies from version control
+
+# ============================================
+# VIRTUAL ENVIRONMENT
+# ============================================
+venv/
+env/
+.venv/
+ENV/
+
+# ============================================
+# PYTHON CACHE
+# ============================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# ============================================
+# IDE & EDITOR
+# ============================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
+
+# ============================================
+# ENVIRONMENT VARIABLES
+# ============================================
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ============================================
+# PROJECT-SPECIFIC
+# ============================================
+# Dataset files (too large to commit)
+dataset/
+# But keep the folder structure for documentation
+!dataset/.gitkeep
+!dataset/faces/.gitkeep
+!dataset/anime/.gitkeep
+
+# Trained models (too large)
+models/anime/anime_model.pth
+!models/anime/.gitkeep
+
+# Logs
+logs/
+!logs/.gitkeep
+
+# Cache & temp files
+audio_cache/
+!audio_cache/.gitkeep
+debug_images/
+!debug_images/.gitkeep
+temp/
+!temp/.gitkeep
+
+# VS Code debug
+.vscode/launch.json
+.vscode/settings.json
+
+# ============================================
+# SYSTEM FILES
+# ============================================
+thumbs.db
+.thumbsdb
+*.bak
+*.tmp
+*.temp
+*~
+
+# ============================================
+# JUPYTER NOTEBOOK
+# ============================================
+.ipynb_checkpoints/
+*.ipynb_checkpoints/
+
+# ============================================
+# PYTEST & TESTING
+# ============================================
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ============================================
+# DEPENDENCIES (handled by requirements.txt)
+# ============================================
+# Don't commit pip freeze output unless necessary
+# requirements-freeze.txt
+
+# ============================================
+# OPTIONAL: VISUALSTUDIO
+# ============================================
+.vs/
+.vscode/
+*.code-workspace
+
+# ============================================
+# OPTIONAL: PYINSTALLER
+# ============================================
+*.manifest
+*.spec
+
+# ============================================
+# OPTIONAL: UNIT TEST
+# ============================================
+.tox/
+.hypothesis/
+
+# ============================================
+# OPTIONAL: SECURITY
+# ============================================
+# Don't commit sensitive data
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+
+# ============================================
+# NOTES
+# ============================================
+# Keep these files in repo:
+# - *.py (source code)
+# - requirements.txt (dependencies)
+# - config.py (configuration template)
+# - .env.example (template for .env)
+# - README.md & SETUP.md (documentation)
+# - setup.bat & setup.sh (setup scripts)
+#
+# Never commit:
+# - Personal data files
+# - API keys or credentials
+# - Large model files (>100MB)
+# - Virtual environment
+# - IDE-specific settings
