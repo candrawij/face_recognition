@@ -182,10 +182,19 @@ dmypy.json
 audio_cache/
 temp/
 logs/
+logs/*
+!logs/
+!logs/.gitkeep
 debug_images/
-models/anime/anime_model.pth
+docs_archive/
+data/dataset/anime/
+data/dataset/faces/*
+!data/dataset/faces/.gitkeep
+models/anime/
+models/anime/*
+!models/anime/
+!models/anime/.gitkeep
 models/object/
-data/dataset/
 *.bak
 backup.txt
 
