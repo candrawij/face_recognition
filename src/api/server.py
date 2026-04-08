@@ -11,8 +11,12 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 # Import dari project kamu
-from src.core.face_recog import recognize_faces
+from src.core.face_recog import recognize_faces, reload_dataset, get_loaded_faces
 from src.utils.utils import setup_logging, PerformanceTimer, log_system_info, log_face_detection_info, get_cpu_usage
+from src.utils.unknown_handler import (
+    save_debug_image, save_unknown_face, cleanup_debug_folder, 
+    get_storage_info, get_unique_names, count_faces_in_dataset
+)
 from config.config import DEBUG_CONFIG
 
 # Setup logging
@@ -21,17 +25,49 @@ logger = setup_logging()
 app = Flask(__name__)
 
 # ========================
-# ROUTE: TEST
+# HELPER FUNCTIONS
+# ========================
+
+def get_face_from_frame(frame, location):
+    """Extract face region dari frame berdasarkan location"""
+    y1, x2, y2, x1 = location
+    return frame[int(y1):int(y2), int(x1):int(x2)]
+
+# ========================
+# ROUTE: HOME
 # ========================
 @app.route('/')
 def home():
-    return "Face Recognition API Running"
+    loaded_info = get_loaded_faces()
+    return jsonify({
+        "status": "running",
+        "message": "Face Recognition API Server",
+        "endpoints": {
+            "/detect": "POST - Detect faces (send image)",
+            "/save_unknown": "POST - Save unknown face with name",
+            "/reload_dataset": "GET - Reload dataset without restart",
+            "/dataset_info": "GET - Get dataset information",
+            "/storage_info": "GET - Get storage usage info"
+        },
+        "dataset": loaded_info
+    })
 
 # ========================
-# ROUTE: DETECT
+# ROUTE: DETECT ⭐ MAIN
 # ========================
 @app.route('/detect', methods=['POST'])
 def detect():
+    """
+    Main detection endpoint.
+    Send JPEG/PNG image ke endpoint ini untuk detect wajah.
+    
+    Request:
+        - multipart/form-data dengan key 'image'
+        - Body: binary image file
+    
+    Response:
+        - JSON dengan detected faces dan performance metrics
+    """
     start_total = time.time()
     request_id = f"REQ_{int(time.time()*1000)}"
 
@@ -63,7 +99,14 @@ def detect():
             logger.info(f"[{request_id}] CPU Usage: {cpu_usage:.1f}%")
 
         # ========================
-        # STEP 2: Face Recognition Pipeline
+        # STEP 2: Save Debug Image (with cleanup)
+        # ========================
+        debug_result = save_debug_image(img, "debug_images")
+        if debug_result['status'] == 'success':
+            logger.debug(f"[{request_id}] {debug_result['filename']} saved")
+
+        # ========================
+        # STEP 3: Face Recognition Pipeline
         # ========================
         with PerformanceTimer(f"[{request_id}] Face Recognition Pipeline", logger, DEBUG_CONFIG['performance_thresholds']['total_time']):
             names, locations = recognize_faces(img)
@@ -73,9 +116,11 @@ def detect():
 
         # Prepare results
         results = []
-        for name, (y1, x2, y2, x1) in zip(names, locations):
+        for name, location in zip(names, locations):
+            y1, x2, y2, x1 = location
             results.append({
                 "name": name,
+                "is_unknown": name == "UNKNOWN",
                 "box": {
                     "x1": int(x1),
                     "y1": int(y1),
@@ -102,13 +147,183 @@ def detect():
         return jsonify({
             "error": str(e),
             "performance": {
-                "total_time": round(total_time, 3),
-                "error": True
+                "total_time": round(total_time, 3)
             }
         }), 500
+
+
+# ========================
+# ROUTE: SAVE UNKNOWN FACE
+# ========================
+@app.route('/save_unknown', methods=['POST'])
+def save_unknown():
+    """
+    Simpan unknown face ke dataset dengan nama yang diberikan.
+    Digunakan ketika ada orang baru yang terdeteksi sebagai UNKNOWN.
+    
+    Request:
+        - multipart/form-data dengan:
+          - 'image': binary image file (face region atau full image)
+          - 'name': nama orang (string)
+    
+    Response:
+        - JSON dengan status dan nama file yang disimpan
+    """
+    try:
+        logger.info("Processing save_unknown request")
+
+        # Get image dan name dari request
+        file = request.files.get('image')
+        name = request.form.get('name', '').strip()
+
+        if file is None:
+            return jsonify({"error": "No image provided"}), 400
+
+        if not name:
+            return jsonify({"error": "Name required"}), 400
+
+        # Decode image
+        npimg = np.frombuffer(file.read(), np.uint8)
+        img = cv2.imdecode(npimg, cv2.IMREAD_COLOR)
+
+        if img is None:
+            return jsonify({"error": "Invalid image format"}), 400
+
+        logger.info(f"Saving unknown face: {name}")
+
+        # Simpan ke dataset
+        result = save_unknown_face(img, name, "data/dataset/faces")
+
+        if result['status'] == 'success':
+            logger.info(f"Unknown face saved: {name} -> {result['filename']}")
+            return jsonify({
+                "status": "success",
+                "message": f"Face saved as {result['name']}",
+                "name": result['name'],
+                "filename": result['filename']
+            })
+        else:
+            logger.error(f"Failed to save unknown face: {result['message']}")
+            return jsonify({
+                "status": "error",
+                "message": result['message']
+            }), 400
+
+    except Exception as e:
+        logger.error(f"Error in save_unknown: {e}", exc_info=True)
+        return jsonify({"error": str(e)}), 500
+
+
+# ========================
+# ROUTE: RELOAD DATASET
+# ========================
+@app.route('/reload_dataset', methods=['GET'])
+def reload_dataset_endpoint():
+    """
+    Reload dataset dari data/dataset/faces/ tanpa restart server.
+    Gunakan endpoint ini setelah menambahkan faces baru.
+    
+    Response:
+        - JSON dengan jumlah faces yang di-load
+    """
+    try:
+        logger.info("Reloading dataset...")
+
+        result = reload_dataset()
+
+        if result['status'] == 'success':
+            logger.info(f"Dataset reloaded: {result['faces_loaded']} faces")
+            return jsonify(result)
+        else:
+            logger.error(f"Failed to reload dataset: {result['message']}")
+            return jsonify(result), 400
+
+    except Exception as e:
+        logger.error(f"Error in reload_dataset: {e}", exc_info=True)
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ========================
+# ROUTE: DATASET INFO
+# ========================
+@app.route('/dataset_info', methods=['GET'])
+def dataset_info():
+    """
+    Get informasi tentang dataset yang di-load saat ini.
+    
+    Response:
+        - JSON dengan total faces, unique names, dan list names
+    """
+    try:
+        info = get_loaded_faces()
+        return jsonify({
+            "status": "success",
+            "dataset": info,
+            "unique_names": info['unique_names'],
+            "total_faces": info['total']
+        })
+
+    except Exception as e:
+        logger.error(f"Error in dataset_info: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ========================
+# ROUTE: STORAGE INFO
+# ========================
+@app.route('/storage_info', methods=['GET'])
+def storage_info():
+    """
+    Get informasi pemakaian storage.
+    
+    Response:
+        - JSON dengan info debug_images, dataset, sizes
+    """
+    try:
+        info = get_storage_info()
+        return jsonify(info)
+
+    except Exception as e:
+        logger.error(f"Error in storage_info: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ========================
+# ROUTE: CLEANUP DEBUG
+# ========================
+@app.route('/cleanup_debug', methods=['POST'])
+def cleanup_debug():
+    """
+    Manually cleanup debug_images folder.
+    Keep maksimal 20 files terbaru.
+    
+    Response:
+        - JSON dengan jumlah files yang dihapus
+    """
+    try:
+        result = cleanup_debug_folder(max_files=20, debug_folder="debug_images")
+        
+        return jsonify({
+            "status": "success",
+            "message": f"Deleted {result['deleted']} files, {result['remaining']} remaining"
+        })
+
+    except Exception as e:
+        logger.error(f"Error in cleanup_debug: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
 
 # ========================
 # RUN SERVER
 # ========================
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    logger.info("="*60)
+    logger.info("🤖 FACE RECOGNITION API SERVER")
+    logger.info("="*60)
+    logger.info(f"Loaded faces: {get_loaded_faces()['unique_names']} unique persons")
+    logger.info(f"Storage info: {get_storage_info()['debug_images']['count']} debug images")
+    logger.info("Starting Flask server on http://0.0.0.0:5000")
+    logger.info("Press Ctrl+C to stop")
+    logger.info("="*60)
+    
+    app.run(host='0.0.0.0', port=5000, debug=False)
