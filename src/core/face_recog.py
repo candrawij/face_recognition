@@ -143,7 +143,7 @@ def reload_dataset():
                 "message": str(e)
             }
 
-def recognize_faces(frame, confidence_threshold=0.6):
+def recognize_faces(frame, confidence_threshold=0.45):
     """
     Recognize faces in a frame.
     Returns: (names, locations) where names is list of recognized names, locations is face locations
