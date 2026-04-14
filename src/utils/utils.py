@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 import sys
 import logging
+from logging.handlers import RotatingFileHandler
 import psutil
 
 # Add parent directory to path for config import
@@ -135,17 +136,37 @@ def setup_cameras(sources):
 # DEBUGGING & MONITORING FUNCTIONS
 # ========================
 def setup_logging():
-    """Setup structured logging"""
+    """Setup structured logging with rotation and cleaner console output."""
     log_level = getattr(logging, DEBUG_CONFIG['log_level'].upper(), logging.INFO)
-    logging.basicConfig(
-        level=log_level,
-        format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
-        handlers=[
-            logging.FileHandler(DEBUG_CONFIG['log_file']),
-            logging.StreamHandler(sys.stdout)
-        ]
+
+    log_file = DEBUG_CONFIG['log_file']
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
+
+    logger = logging.getLogger('FaceRecognition')
+    logger.setLevel(log_level)
+    logger.propagate = False
+
+    if logger.handlers:
+        logger.handlers.clear()
+
+    formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s')
+
+    file_handler = RotatingFileHandler(
+        log_file,
+        maxBytes=10 * 1024 * 1024,
+        backupCount=5,
+        encoding='utf-8'
     )
-    return logging.getLogger('FaceRecognition')
+    file_handler.setLevel(log_level)
+    file_handler.setFormatter(formatter)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.WARNING if log_level <= logging.INFO else log_level)
+    console_handler.setFormatter(formatter)
+
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+    return logger
 
 def get_cpu_usage():
     """Get current CPU usage percentage"""

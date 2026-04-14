@@ -1,15 +1,52 @@
 """
-Handler untuk unknown faces dan storage optimization
+Handler untuk unknown faces dan storage optimization.
 """
 
 import os
 import cv2
 import logging
 import time
-from datetime import datetime
 from pathlib import Path
 
 logger = logging.getLogger('FaceRecognition.UnknownHandler')
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_project_path(*parts):
+    return PROJECT_ROOT.joinpath(*parts)
+
+
+def ensure_writable_directory(target_dir, fallback_dir=None):
+    """Ensure a directory exists and is writable; otherwise use fallback."""
+    target_path = Path(target_dir)
+    target_path.mkdir(parents=True, exist_ok=True)
+
+    test_file = target_path / '.write_test'
+    try:
+        test_file.write_text('ok', encoding='utf-8')
+        test_file.unlink(missing_ok=True)
+        return target_path
+    except Exception:
+        if fallback_dir is None:
+            raise
+
+        fallback_path = Path(fallback_dir)
+        fallback_path.mkdir(parents=True, exist_ok=True)
+        test_file = fallback_path / '.write_test'
+        test_file.write_text('ok', encoding='utf-8')
+        test_file.unlink(missing_ok=True)
+        return fallback_path
+
+
+def get_debug_folder_path(debug_folder='debug_images'):
+    primary = resolve_project_path(debug_folder)
+    fallback = resolve_project_path('temp', debug_folder)
+    return ensure_writable_directory(primary, fallback)
+
+
+def get_dataset_faces_path(dataset_path='data/dataset/faces'):
+    primary = resolve_project_path(dataset_path)
+    return ensure_writable_directory(primary)
 
 # ========================
 # STORAGE OPTIMIZATION
@@ -28,42 +65,28 @@ def cleanup_debug_folder(max_files=20, debug_folder="debug_images"):
         dict: {"deleted": count, "remaining": count, "status": "success"}
     """
     try:
-        if not os.path.exists(debug_folder):
-            os.makedirs(debug_folder, exist_ok=True)
-            return {"deleted": 0, "remaining": 0, "status": "success"}
-        
-        # Get all JPG files
-        files = [f for f in os.listdir(debug_folder) if f.endswith('.jpg')]
-        
-        if len(files) < max_files:
-            return {"deleted": 0, "remaining": len(files), "status": "success"}
-        
-        # Sort by modification time (oldest first)
-        file_paths = [os.path.join(debug_folder, f) for f in files]
-        file_paths.sort(key=os.path.getmtime)
-        
-        # Calculate how many to delete
-        num_to_delete = len(files) - max_files + 1
-        files_to_delete = file_paths[:num_to_delete]
-        
-        # Delete files
+        folder = get_debug_folder_path(debug_folder)
+        files = sorted(
+            [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.jpg'],
+            key=lambda p: p.stat().st_mtime
+        )
+
+        if len(files) <= max_files:
+            return {"deleted": 0, "remaining": len(files), "status": "success", "folder": str(folder)}
+
+        num_to_delete = len(files) - max_files
         deleted_count = 0
-        for file_path in files_to_delete:
+        for file_path in files[:num_to_delete]:
             try:
-                os.remove(file_path)
-                logger.info(f"Deleted debug image: {os.path.basename(file_path)}")
+                file_path.unlink()
                 deleted_count += 1
+                logger.info(f"Deleted debug image: {file_path.name}")
             except Exception as e:
                 logger.error(f"Failed to delete {file_path}: {e}")
-        
-        remaining = len(files) - deleted_count
+
+        remaining = max(0, len(files) - deleted_count)
         logger.info(f"Cleanup complete: deleted {deleted_count} files, {remaining} remaining")
-        
-        return {
-            "deleted": deleted_count,
-            "remaining": remaining,
-            "status": "success"
-        }
+        return {"deleted": deleted_count, "remaining": remaining, "status": "success", "folder": str(folder)}
     
     except Exception as e:
         logger.error(f"Error in cleanup_debug_folder: {e}")
@@ -82,30 +105,30 @@ def save_debug_image(frame, debug_folder="debug_images"):
         dict: {"status": "success", "filename": "...", "cleanup": {...}}
     """
     try:
-        # Ensure debug folder exists
-        os.makedirs(debug_folder, exist_ok=True)
+        folder = get_debug_folder_path(debug_folder)
         
         # Create filename dengan timestamp
         timestamp = int(time.time() * 1000)
         filename = f"frame_{timestamp}.jpg"
-        filepath = os.path.join(debug_folder, filename)
+        filepath = folder / filename
         
         # Save image
-        success = cv2.imwrite(filepath, frame)
+        success = cv2.imwrite(str(filepath), frame)
         
         if not success:
             logger.error(f"Failed to save debug image: {filepath}")
-            return {"status": "error", "message": "Failed to write image"}
+            return {"status": "error", "message": "Failed to write image", "folder": str(folder)}
         
         logger.debug(f"Saved debug image: {filename}")
         
         # Cleanup if needed (max 20 files)
-        cleanup_result = cleanup_debug_folder(max_files=20, debug_folder=debug_folder)
+        cleanup_result = cleanup_debug_folder(max_files=20, debug_folder=str(folder))
         
         return {
             "status": "success",
             "filename": filename,
-            "filepath": filepath,
+            "filepath": str(filepath),
+            "folder": str(folder),
             "cleanup": cleanup_result
         }
     
@@ -143,20 +166,19 @@ def save_unknown_face(frame, name, dataset_path="data/dataset/faces"):
         if not valid_name:
             return {"status": "error", "message": "Invalid name characters"}
         
-        # Ensure dataset path exists
-        os.makedirs(dataset_path, exist_ok=True)
+        folder = get_dataset_faces_path(dataset_path)
         
         # Create filename
         timestamp = int(time.time() * 1000)
         filename = f"{valid_name}_{timestamp}.jpg"
-        filepath = os.path.join(dataset_path, filename)
+        filepath = folder / filename
         
         # Save image
-        success = cv2.imwrite(filepath, frame)
+        success = cv2.imwrite(str(filepath), frame)
         
         if not success:
             logger.error(f"Failed to save unknown face: {filepath}")
-            return {"status": "error", "message": "Failed to write image"}
+            return {"status": "error", "message": "Failed to write image", "folder": str(folder)}
         
         logger.info(f"Saved unknown face: {valid_name} -> {filename}")
         
@@ -164,7 +186,8 @@ def save_unknown_face(frame, name, dataset_path="data/dataset/faces"):
             "status": "success",
             "name": valid_name,
             "filename": filename,
-            "filepath": filepath,
+            "filepath": str(filepath),
+            "folder": str(folder),
             "message": f"Face saved successfully as {valid_name}"
         }
     
@@ -184,17 +207,18 @@ def get_unique_names(dataset_path="data/dataset/faces"):
         list: Unik names dari dataset
     """
     try:
-        if not os.path.exists(dataset_path):
+        folder = Path(resolve_project_path(dataset_path))
+        if not folder.exists():
             return []
         
-        files = [f for f in os.listdir(dataset_path) if f.endswith('.jpg')]
+        files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.jpg']
         
         # Extract names dari filename (sebelum underscore)
         # Format: NAME_timestamp.jpg atau nama.jpg
         names = set()
         for f in files:
             # Handle both "NAME_timestamp.jpg" dan "nama.jpg" formats
-            name = f.replace('.jpg', '').split('_')[0].upper()
+            name = f.stem.split('_')[0].upper()
             if name:
                 names.add(name)
         
@@ -213,10 +237,11 @@ def count_faces_in_dataset(dataset_path="data/dataset/faces"):
         dict: {"total": count, "unique_names": count, "names": [...]}
     """
     try:
-        if not os.path.exists(dataset_path):
+        folder = Path(resolve_project_path(dataset_path))
+        if not folder.exists():
             return {"total": 0, "unique_names": 0, "names": []}
         
-        files = [f for f in os.listdir(dataset_path) if f.endswith('.jpg')]
+        files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.jpg']
         names = get_unique_names(dataset_path)
         
         return {
@@ -242,25 +267,18 @@ def get_storage_info():
         dict: Storage info termasuk debug images, dataset, etc
     """
     try:
+        debug_folder = get_debug_folder_path('debug_images')
+        files = [p for p in debug_folder.iterdir() if p.is_file() and p.suffix.lower() == '.jpg'] if debug_folder.exists() else []
+        total_size = sum(p.stat().st_size for p in files)
         debug_info = {
-            "folder": "debug_images",
-            "exists": os.path.exists("debug_images"),
-            "count": 0,
-            "size_mb": 0
+            "folder": str(debug_folder),
+            "exists": debug_folder.exists(),
+            "count": len(files),
+            "size_mb": round(total_size / (1024 * 1024), 2)
         }
         
-        if debug_info["exists"]:
-            files = [f for f in os.listdir("debug_images") if f.endswith('.jpg')]
-            debug_info["count"] = len(files)
-            
-            total_size = 0
-            for f in files:
-                filepath = os.path.join("debug_images", f)
-                total_size += os.path.getsize(filepath)
-            debug_info["size_mb"] = round(total_size / (1024 * 1024), 2)
-        
         dataset_info = count_faces_in_dataset()
-        dataset_info["folder"] = "data/dataset/faces"
+        dataset_info["folder"] = str(resolve_project_path('data', 'dataset', 'faces'))
         
         return {
             "debug_images": debug_info,

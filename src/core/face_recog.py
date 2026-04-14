@@ -4,7 +4,9 @@ import os
 import numpy as np
 import time
 import logging
+import pickle
 from threading import Lock
+from pathlib import Path
 
 # Setup basic logging for this module
 logging.basicConfig(level=logging.INFO)
@@ -15,29 +17,106 @@ logger = logging.getLogger('FaceRecognition.FaceRecog')
 # ========================
 _lock = Lock()
 _dataset_path = None
-_images = []
 _classNames = []
 _encodeListKnown = []
+_dataset_files = []
+
+
+def _get_project_root():
+    return Path(__file__).resolve().parents[2]
 
 def _get_dataset_path():
     """Get absolute path ke dataset folder"""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'data', 'dataset', 'faces')
+    return str(_get_project_root() / 'data' / 'dataset' / 'faces')
+
+
+def _get_cache_path():
+    return str(_get_project_root() / 'models' / 'face_encoding_cache.pkl')
+
+
+def _dataset_signature():
+    signature = []
+    if not _dataset_path or not os.path.exists(_dataset_path):
+        return signature
+
+    for file_name in sorted(os.listdir(_dataset_path)):
+        if file_name.lower().endswith(('.jpg', '.jpeg', '.png')):
+            file_path = os.path.join(_dataset_path, file_name)
+            if os.path.isfile(file_path):
+                try:
+                    signature.append((file_name, os.path.getmtime(file_path), os.path.getsize(file_path)))
+                except OSError:
+                    continue
+    return signature
+
+
+def _load_encoding_cache():
+    global _classNames, _encodeListKnown, _dataset_files
+
+    cache_path = _get_cache_path()
+    if not os.path.exists(cache_path):
+        return False
+
+    try:
+        with open(cache_path, 'rb') as cache_file:
+            cache = pickle.load(cache_file)
+
+        if not isinstance(cache, dict):
+            return False
+
+        if cache.get('signature', []) != _dataset_signature():
+            return False
+
+        _classNames = cache.get('classNames', [])
+        _encodeListKnown = cache.get('encodings', [])
+        _dataset_files = cache.get('files', [])
+
+        if _classNames and _encodeListKnown:
+            logger.info(f"Loaded face encodings from cache: {len(_encodeListKnown)} faces")
+            return True
+
+        return False
+    except Exception as exc:
+        logger.warning(f"Failed to load encoding cache: {exc}")
+        return False
+
+
+def _save_encoding_cache():
+    try:
+        cache_path = _get_cache_path()
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        cache = {
+            'signature': _dataset_signature(),
+            'files': _dataset_files,
+            'classNames': _classNames,
+            'encodings': _encodeListKnown,
+            'saved_at': time.time(),
+        }
+        with open(cache_path, 'wb') as cache_file:
+            pickle.dump(cache, cache_file, protocol=pickle.HIGHEST_PROTOCOL)
+        return True
+    except Exception as exc:
+        logger.warning(f"Failed to save encoding cache: {exc}")
+        return False
 
 def _load_dataset():
     """
     Load semua images dari dataset folder dan encode mereka.
     This function is called at startup dan saat reload_dataset.
     """
-    global _dataset_path, _images, _classNames, _encodeListKnown
+    global _dataset_path, _classNames, _encodeListKnown, _dataset_files
     
     _dataset_path = _get_dataset_path()
-    _images = []
     _classNames = []
+    _dataset_files = []
     
     # Ensure dataset directory exists
     if not os.path.exists(_dataset_path):
         logger.error(f"Dataset folder tidak ditemukan di {_dataset_path}")
         return False
+
+    if _load_encoding_cache():
+        return True
     
     # Load semua JPEG files dari dataset
     files = [f for f in os.listdir(_dataset_path) if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
@@ -54,47 +133,53 @@ def _load_dataset():
         try:
             img = cv2.imread(file_path)
             if img is not None:
-                _images.append(img)
                 # Extract name dari filename (format: NAME_timestamp.jpg atau name.jpg)
                 name = os.path.splitext(file)[0]
                 _classNames.append(name)
+                _dataset_files.append(file_path)
                 logger.debug(f"[LOADED] {file} -> {name}")
             else:
                 logger.warning(f"Failed to load image: {file}")
         except Exception as e:
             logger.error(f"Error loading {file}: {e}")
     
-    if not _images:
+    if not _dataset_files:
         logger.error("No valid images loaded from dataset!")
         _encodeListKnown = []
         return False
     
-    logger.info(f"Encoding {len(_images)} images...")
-    _encodeListKnown = _findEncodings(_images)
+    logger.info(f"Encoding {len(_dataset_files)} images...")
+    _encodeListKnown = []
+    for file_path in _dataset_files:
+        encoding = _encode_face_from_file(file_path)
+        if encoding is not None:
+            _encodeListKnown.append(encoding)
     
     if not _encodeListKnown:
         logger.error("Failed to encode any images!")
         return False
     
+    _save_encoding_cache()
     logger.info(f"✅ Dataset loaded successfully: {len(_encodeListKnown)} faces encoded")
     return True
 
-def _findEncodings(images):
-    """Encode images to face encodings"""
-    encodeList = []
-    for i, img in enumerate(images):
-        try:
-            img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            encodes = face_recognition.face_encodings(img_rgb)
-            if encodes:
-                encodeList.append(encodes[0])
-                logger.debug(f"Encoded image {i+1}/{len(images)}")
-            else:
-                logger.warning(f"No face found in image {i+1}")
-        except Exception as e:
-            logger.error(f"Error encoding image {i+1}: {e}")
-    
-    return encodeList
+def _encode_face_from_file(file_path):
+    try:
+        img = cv2.imread(file_path)
+        if img is None:
+            logger.warning(f"Failed to read image for encoding: {file_path}")
+            return None
+
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        encodes = face_recognition.face_encodings(img_rgb)
+        if encodes:
+            return encodes[0]
+
+        logger.warning(f"No face found in image: {file_path}")
+        return None
+    except Exception as e:
+        logger.error(f"Error encoding file {file_path}: {e}")
+        return None
 
 # ========================
 # INITIALIZATION
@@ -108,7 +193,7 @@ if not _load_dataset():
 # PUBLIC API FUNCTIONS
 # ========================
 
-def reload_dataset():
+def reload_dataset(force_rebuild=False):
     """
     Reload dataset tanpa restart server.
     Use this ketika ada faces baru yang ditambahkan ke data/dataset/faces/
@@ -121,7 +206,7 @@ def reload_dataset():
     with _lock:
         try:
             logger.info("Reloading dataset...")
-            success = _load_dataset()
+            success = _rebuild_dataset() if force_rebuild else _load_dataset()
             
             if success:
                 return {
@@ -142,6 +227,60 @@ def reload_dataset():
                 "status": "error",
                 "message": str(e)
             }
+
+
+def _rebuild_dataset():
+    global _dataset_path, _classNames, _encodeListKnown, _dataset_files
+
+    _dataset_path = _get_dataset_path()
+    _classNames = []
+    _encodeListKnown = []
+    _dataset_files = []
+
+    if not os.path.exists(_dataset_path):
+        logger.error(f"Dataset folder tidak ditemukan di {_dataset_path}")
+        return False
+
+    files = [f for f in os.listdir(_dataset_path) if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
+    if not files:
+        logger.warning(f"No images found in {_dataset_path}")
+        return False
+
+    logger.info(f"Full rebuild from {len(files)} images...")
+    for file in files:
+        file_path = os.path.join(_dataset_path, file)
+        encoding = _encode_face_from_file(file_path)
+        if encoding is not None:
+            _encodeListKnown.append(encoding)
+            _classNames.append(os.path.splitext(file)[0])
+            _dataset_files.append(file_path)
+
+    if not _encodeListKnown:
+        logger.error("Failed to encode any images during rebuild!")
+        return False
+
+    _save_encoding_cache()
+    logger.info(f"✅ Dataset rebuilt successfully: {len(_encodeListKnown)} faces encoded")
+    return True
+
+
+def register_face_from_file(file_path, label=None):
+    global _classNames, _encodeListKnown, _dataset_files
+
+    with _lock:
+        encoding = _encode_face_from_file(file_path)
+        if encoding is None:
+            return {"status": "error", "message": f"No face could be encoded from {file_path}"}
+
+        if label is None:
+            label = os.path.splitext(os.path.basename(file_path))[0]
+
+        _encodeListKnown.append(encoding)
+        _classNames.append(label)
+        _dataset_files.append(file_path)
+        _save_encoding_cache()
+
+        return {"status": "success", "faces_loaded": len(_encodeListKnown), "message": f"Face registered: {label}"}
 
 def recognize_faces(frame, confidence_threshold=0.45):
     """

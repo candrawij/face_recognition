@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+from threading import Lock
 from flask import Flask, request, jsonify
 import cv2
 import numpy as np
@@ -11,7 +12,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 # Import dari project kamu
-from src.core.face_recog import recognize_faces, reload_dataset, get_loaded_faces
+from src.core.face_recog import recognize_faces, reload_dataset, get_loaded_faces, register_face_from_file
 from src.utils.utils import setup_logging, PerformanceTimer, log_system_info, log_face_detection_info, get_cpu_usage
 from src.utils.unknown_handler import (
     save_debug_image, save_unknown_face, cleanup_debug_folder, 
@@ -23,6 +24,8 @@ from config.config import DEBUG_CONFIG
 logger = setup_logging()
 
 app = Flask(__name__)
+_reload_lock = Lock()
+_dataset_dirty = False
 
 # ========================
 # HELPER FUNCTIONS
@@ -195,12 +198,19 @@ def save_unknown():
         result = save_unknown_face(img, name, "data/dataset/faces")
 
         if result['status'] == 'success':
+            register_result = register_face_from_file(result['filepath'], result['name'])
+            global _dataset_dirty
+            if register_result.get('status') != 'success':
+                _dataset_dirty = True
+                logger.warning(f"Saved image but cache update failed; marked dataset dirty: {register_result.get('message')}")
+
             logger.info(f"Unknown face saved: {name} -> {result['filename']}")
             return jsonify({
                 "status": "success",
                 "message": f"Face saved as {result['name']}",
                 "name": result['name'],
-                "filename": result['filename']
+                "filename": result['filename'],
+                "cache_updated": register_result.get('status') == 'success'
             })
         else:
             logger.error(f"Failed to save unknown face: {result['message']}")
@@ -228,8 +238,11 @@ def reload_dataset_endpoint():
     """
     try:
         logger.info("Reloading dataset...")
-
-        result = reload_dataset()
+        global _dataset_dirty
+        with _reload_lock:
+            result = reload_dataset(force_rebuild=_dataset_dirty)
+            if result.get('status') == 'success':
+                _dataset_dirty = False
 
         if result['status'] == 'success':
             logger.info(f"Dataset reloaded: {result['faces_loaded']} faces")
@@ -326,4 +339,4 @@ if __name__ == '__main__':
     logger.info("Press Ctrl+C to stop")
     logger.info("="*60)
     
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    app.run(host='0.0.0.0', port=5000, debug=False, threaded=False, use_reloader=False)

@@ -39,7 +39,7 @@ def main():
     try:
         logger.info("Starting Flask server on http://0.0.0.0:5000")
         logger.info("Press Ctrl+C to stop")
-        app.run(host='0.0.0.0', port=5000, debug=False)  # debug=False to avoid duplicate logs
+        app.run(host='0.0.0.0', port=5000, debug=False, threaded=False, use_reloader=False)  # safer, quieter runtime
     except KeyboardInterrupt:
         logger.info("Server stopped by user")
     except Exception as e:
